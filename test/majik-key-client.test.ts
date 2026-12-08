@@ -410,6 +410,7 @@ describe("MajikKeyClient — abstract root client integration suite", () => {
         "Add Key Account",
       );
 
+      client.lockAccount(created.id);
       const added = await client.addAccountKeys(
         created.id,
         [KeyId.ML_DSA_65],
@@ -419,6 +420,7 @@ describe("MajikKeyClient — abstract root client integration suite", () => {
 
       expect(added).toContain(KeyId.ML_DSA_65);
       expect(await client.hasAccountKey(created.id, KeyId.ML_DSA_65)).toBe(true);
+      expect(client.getActiveAccountKey()?.isLocked).toBe(true);
     });
 
     it("round-trips a locked MJKKEY account", async () => {
@@ -448,6 +450,8 @@ describe("MajikKeyClient — abstract root client integration suite", () => {
       expect(
         await importedClient.hasAccountKey(created.id, KeyId.ML_DSA_65),
       ).toBe(true);
+      await expect(importedClient.importAccountMJKKEY(bytes)).rejects.toThrow();
+      expect(importedClient.getActiveAccountKey()?.isLocked).toBe(true);
     });
 
     it("preserves optional stored algorithms during passphrase replacement", async () => {

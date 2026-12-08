@@ -854,9 +854,12 @@ export abstract class MajikKeyClient<
       const key = await this._keys.load(id);
       if (!key) throw new MajikKeyClientError(`Account not found: ${id}`);
       const wasUnlocked = key.isUnlocked;
-      const bytes = await this._keys.exportMJKKEY(id);
-      if (wasUnlocked) this._emitBase("lock", id);
-      return bytes;
+      try {
+        return await this._keys.exportMJKKEY(id);
+      } finally {
+        // Majik Key locks before serialization, including on serialization errors.
+        if (wasUnlocked && key.isLocked) this._emitBase("lock", id);
+      }
     } catch (error) {
       this._emitBase("error", error, { context: "exportAccountMJKKEY", id });
       throw error;

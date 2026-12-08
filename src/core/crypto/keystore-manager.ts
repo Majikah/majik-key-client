@@ -492,10 +492,9 @@ export class MajikKeyManager {
     // 3. Cross-check: the re-derived fingerprint must match the stored account.
     //    This guards against a valid-but-wrong backup being used.
     if (freshKey.fingerprint !== existing.fingerprint) {
+      freshKey.lock();
       throw new MajikKeyManagerError(
-        `replacePassphrase: fingerprint mismatch — ` +
-          `backup fingerprint "${freshKey.fingerprint}" does not match ` +
-          `stored account "${existing.fingerprint}"`,
+        `replacePassphrase: fingerprint mismatch — backup fingerprint "${freshKey.fingerprint}" does not match stored account "${existing.fingerprint}"`,
       );
     }
 
