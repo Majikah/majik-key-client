@@ -114,3 +114,67 @@ Developed by **Josef Elijah Fabian (Zelijah)** | [Majikah Solutions OPC](https:/
 - **Business Email**: [business@majikah.solutions](mailto:business@majikah.solutions)
 - **Official Website**: [https://www.thezelijah.world](https://www.thezelijah.world)
 - **Majikah Ecosystem**: [https://majikah.solutions](https://majikah.solutions)
+
+## Crypto-agile account and key registry
+
+Majik Key Client exposes the key registry introduced by `@majikah/majik-key`.
+Existing account methods remain available; optional algorithm selection is
+provided as a trailing options argument so existing positional calls continue
+to work.
+
+```ts
+import { KeyId } from "@majikah/majik-key";
+
+const account = await client.createAccount(
+  mnemonic,
+  passphrase,
+  "Signing account",
+  undefined,
+  "en",
+  { keys: [KeyId.ML_DSA_65] },
+);
+
+const inventory = await client.listAccountKeys(account.id);
+const canSignWithHybridBaseline = client.hasSigningCapability(account.id);
+
+const added = await client.addAccountKeys(
+  account.id,
+  [KeyId.ML_DSA_44],
+  mnemonic,
+  passphrase,
+);
+```
+
+Use `getSupportedKeyIds()` to discover algorithms this installed Majik Key
+version can create. Use `listAccountKeys()`, `hasAccountKey()`, and
+`hasAccountKeys()` to inspect a stored account. `getAccountKeypair()`
+returns an account-backed handle: public metadata remains accessible while the
+account is locked, while private-key access requires it to be unlocked.
+
+### Portable MJKKEY accounts
+
+The client can export and import the binary `.mjkkey` account container:
+
+```ts
+const artifact = await client.exportAccountMJKKEY(accountId);
+const restored = await client.importAccountMJKKEY(artifact);
+```
+
+The export follows Majik Key's lock-before-serialization behavior. Imported
+accounts remain locked and must be explicitly unlocked before private-key
+operations. MJKKEY is intended for portable account transfer; the built-in
+IndexedDB and SQLite adapters continue to persist the safe-at-rest
+`MajikKeyJSON` representation.
+
+### Recovery and optional algorithms
+
+Account creation and mnemonic-backup import accept an optional
+`{ keys: KeyId[] }` configuration after the existing mnemonic-language
+argument. Mnemonic backups do not inherently retain the full optional-key
+inventory, so request the algorithms to regenerate when restoring a backup.
+Passphrase replacement automatically re-derives the account's additional
+supported stored algorithms. MJKKEY is the preferred artifact when the goal is
+to transfer the existing account registry as a whole.
+
+For security-sensitive integrations, follow [SECURITY.md](./SECURITY.md) and
+the underlying [Majik Key crypto-agility contract](https://github.com/Majikah/majik-key/blob/main/CRYPTO_AGILITY.md).

@@ -12,8 +12,16 @@
  * three hook methods below.
  */
 
-import { MajikKey, MajikKeyFingerprint } from "@majikah/majik-key";
-import { MnemonicLanguage } from "@majikah/majik-key";
+import {
+  KeyId,
+  KeyInfo,
+  MajikKey,
+  MajikKeyCreateOptions,
+  MajikKeyFingerprint,
+  MajikKeypair,
+  MJKKEYFileLike,
+  MnemonicLanguage,
+} from "@majikah/majik-key";
 
 import { MajikKeyManager } from "./core/crypto/keystore-manager";
 import { MajikKeyStorageAdapter } from "./core/storage/keystore/_types";
@@ -22,6 +30,12 @@ import { InMemoryKeystoreAdapter } from "./core/storage/keystore/adapter-memory"
 import { ClientStateStorageAdapter, SQLiteDatabase } from "./core/storage";
 import { InMemoryClientStateAdapter } from "./core/storage/client-state/adapter-memory";
 import { MajikKeyClientStateManager } from "./core/client-state-manager";
+
+/** Optional stored algorithms to derive in addition to Majik Key's core set. */
+export type MajikKeyClientKeyOptions = Omit<
+  MajikKeyCreateOptions,
+  "mnemonicLanguage"
+>;
 
 // ─── Error ────────────────────────────────────────────────────────────────────
 
@@ -670,10 +684,12 @@ export abstract class MajikKeyClient<
     label?: string,
     meta?: Partial<TContactMeta>,
     mnemonicLanguage: MnemonicLanguage = "en",
+    keyOptions: MajikKeyClientKeyOptions = {},
   ): Promise<{ id: string; fingerprint: MajikKeyFingerprint; backup: string }> {
     try {
       const key = await MajikKey.create(mnemonic, passphrase, label, {
-        mnemonicLanguage: mnemonicLanguage,
+        ...keyOptions,
+        mnemonicLanguage,
       });
       await this._keys.save(key);
       const contact = this._buildOwnAccountContact(key, meta);
@@ -710,6 +726,7 @@ export abstract class MajikKeyClient<
     label?: string,
     meta?: Partial<TContactMeta>,
     language: MnemonicLanguage = "en",
+    keyOptions: MajikKeyClientKeyOptions = {},
   ): Promise<{ id: string; fingerprint: MajikKeyFingerprint }> {
     try {
       const key = await this._keys.importFromMnemonicBackup(
@@ -718,6 +735,7 @@ export abstract class MajikKeyClient<
         passphrase,
         label,
         language,
+        keyOptions,
       );
       if (this.getOwnAccountById(key.id)) {
         throw new MajikKeyClientError(
@@ -767,6 +785,7 @@ export abstract class MajikKeyClient<
     label?: string,
     meta?: Partial<TContactMeta>,
     language: MnemonicLanguage = "en",
+    keyOptions: MajikKeyClientKeyOptions = {},
   ): Promise<{ id: string; fingerprint: MajikKeyFingerprint }> {
     try {
       const currentAccount = this.getActiveAccountKey();
@@ -780,6 +799,7 @@ export abstract class MajikKeyClient<
         passphrase,
         finalLabel,
         language,
+        keyOptions,
       );
 
       // 2. Prevent duplicate (except self-replace)
@@ -823,6 +843,111 @@ export abstract class MajikKeyClient<
     mnemonic: string,
   ): Promise<string> {
     return this._keys.exportMnemonicBackup(id, mnemonic);
+  }
+
+  /**
+   * Exports a complete binary MJKKEY account. The underlying serializer locks
+   * the account before producing the portable artifact.
+   */
+  async exportAccountMJKKEY(id: string): Promise<Uint8Array> {
+    try {
+      const key = await this._keys.load(id);
+      if (!key) throw new MajikKeyClientError(`Account not found: ${id}`);
+      const wasUnlocked = key.isUnlocked;
+      try {
+        return await this._keys.exportMJKKEY(id);
+      } finally {
+        // Majik Key locks before serialization, including on serialization errors.
+        if (wasUnlocked && key.isLocked) this._emitBase("lock", id);
+      }
+    } catch (error) {
+      this._emitBase("error", error, { context: "exportAccountMJKKEY", id });
+      throw error;
+    }
+  }
+
+  /**
+   * Imports a validated MJKKEY account and registers it with this client.
+   * The imported account remains locked until explicitly unlocked.
+   */
+  async importAccountMJKKEY(
+    input: MJKKEYFileLike,
+    meta?: Partial<TContactMeta>,
+  ): Promise<{ id: string; fingerprint: MajikKeyFingerprint }> {
+    try {
+      const key = await this._keys.importMJKKEY(input);
+      const contact = this._buildOwnAccountContact(key, meta);
+      await this._registerOwnAccount(contact);
+      this._emitBase("new-account", contact);
+      return { id: key.id, fingerprint: key.fingerprint };
+    } catch (error) {
+      this._emitBase("error", error, { context: "importAccountMJKKEY" });
+      throw error;
+    }
+  }
+
+  /** Supported algorithms that can be enabled by this installed library. */
+  getSupportedKeyIds(): KeyId[] {
+    return this._keys.getSupportedKeys();
+  }
+
+  /** Registry metadata for an account, defaulting to the active account. */
+  async listAccountKeys(accountId?: string): Promise<KeyInfo[]> {
+    const id = accountId ?? this.getActiveAccount()?.id;
+    if (!id) return [];
+    return this._keys.listKeys(id);
+  }
+
+  /** Check whether an account contains a specific registered algorithm. */
+  async hasAccountKey(accountId: string, keyId: KeyId): Promise<boolean> {
+    return this._keys.hasKey(accountId, keyId);
+  }
+
+  /** Check whether an account contains every requested algorithm. */
+  async hasAccountKeys(
+    accountId: string,
+    keyIds: readonly KeyId[],
+  ): Promise<boolean> {
+    return this._keys.hasKeys(accountId, keyIds);
+  }
+
+  /**
+   * Return a live account-backed keypair handle. Private-key access requires
+   * an unlocked account and must be treated as live secret material.
+   */
+  async getAccountKeypair(
+    accountId: string,
+    keyId: KeyId,
+  ): Promise<MajikKeypair> {
+    return this._keys.getKeypair(accountId, keyId);
+  }
+
+  /**
+   * Add algorithms after the caller supplies the account's original mnemonic
+   * and current passphrase. The account lock state is preserved.
+   */
+  async addAccountKeys(
+    accountId: string,
+    keyIds: readonly KeyId[],
+    mnemonic: string,
+    passphrase: string,
+  ): Promise<KeyId[]> {
+    try {
+      const added = await this._keys.addKeys(
+        accountId,
+        keyIds,
+        mnemonic,
+        passphrase,
+      );
+      const contact = this.getOwnAccountById(accountId);
+      if (added.length > 0 && contact) {
+        this._emitBase("updated-account", contact);
+      }
+      return added;
+    } catch (error) {
+      this._emitBase("error", error, { context: "addAccountKeys", accountId });
+      throw error;
+    }
   }
 
   /**
@@ -1142,7 +1267,10 @@ export abstract class MajikKeyClient<
   hasSigningCapability(accountId?: string): boolean {
     const id = accountId ?? this.getActiveAccount()?.id;
     if (!id) return false;
-    return this._keys.get(id)?.hasSigningKeys === true;
+    return this._keys.get(id)?.hasKeys([
+      KeyId.ED25519,
+      KeyId.ML_DSA_87,
+    ]) === true;
   }
 
   // ==========================================================================

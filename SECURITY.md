@@ -90,3 +90,33 @@ Thank you for helping keep Majik Key and the Majikah ecosystem safe.
 ---
 
 **Contact:** [business@majikah.solutions](mailto:business@majikah.solutions)
+
+## Consumer integration boundaries
+
+This package orchestrates account lifecycle and persistence; it does not make
+protocol-level algorithm negotiation decisions for consuming applications.
+
+- **Treat keypair handles as secret-capable objects.** `getAccountKeypair()`
+  returns an account-backed handle. Its `private` accessor exposes live
+  secret bytes only while the account is unlocked. Do not log, serialize, cache,
+  or retain those bytes beyond the operation that needs them.
+- **Do not confuse public and private exports.** The keypair handle's standalone
+  JSON and CBOR exports contain unencrypted private-key material. They are not
+  keystore backups and must be handled like raw private keys.
+- **Prefer safe-at-rest account formats.** `MajikKeyJSON` and `.mjkkey`
+  contain encrypted secret-key material. The MJKKEY export path locks the
+  account before serialization; applications should still treat the resulting
+  file as sensitive recovery material and protect it from unauthorized access.
+- **Keep account secrets local.** The client does not upload mnemonic phrases,
+  passphrases, or raw secret keys. Applications remain responsible for any
+  network synchronization they add around their storage adapters.
+- **Require proof before adding algorithms.** Adding key material requires the
+  account's original mnemonic and current vault passphrase. Do not collect or
+  transmit either value to a service merely to make algorithm selection work.
+- **Do not infer protocol security from key inventory.** The presence of ML-KEM,
+  ML-DSA, or another post-quantum algorithm does not itself provide authenticated
+  negotiation, downgrade protection, transcript binding, or a reviewed hybrid
+  combiner. Those requirements belong to the consuming protocol.
+- **Validate restored data at the library boundary.** Use Majik Key's
+  `fromJSON()` / `fromMJKKEY()` parsers rather than interpreting key registry
+  entries or CBOR fields independently in application code.
