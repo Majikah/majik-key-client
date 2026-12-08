@@ -12,9 +12,16 @@
  */
 
 import {
+  CORE_KEYS,
+  KEY_ALGORITHMS,
+  KeyId,
   KDF_VERSION,
   MajikKey,
+  MajikKeyCreateOptions,
   MajikKeyJSON,
+  MajikKeypair,
+  KeyInfo,
+  MJKKEYFileLike,
   MnemonicLanguage,
   SerializedIdentity,
 } from "@majikah/majik-key";
@@ -282,9 +289,84 @@ export class MajikKeyManager {
     const key = this._findKey(idOrFingerprint);
     if (!key?.isUnlocked) return undefined;
     try {
-      return key.getMlKemSecretKey();
+      return key.getPrivateKey(KeyId.ML_KEM_768);
     } catch {
       return undefined;
+    }
+  }
+
+  // ── Key registry ─────────────────────────────────────────────────────────
+
+  /** Return the algorithms this installed Majik Key version can create. */
+  getSupportedKeys(): KeyId[] {
+    return MajikKey.supportedKeys();
+  }
+
+  /** Return the registry inventory for a stored account. */
+  async listKeys(id: string): Promise<KeyInfo[]> {
+    const key = await this.load(id);
+    if (!key) throw new MajikKeyManagerError(`Account not found: ${id}`);
+    return key.listKeys();
+  }
+
+  /** Check whether a stored account contains a particular algorithm. */
+  async hasKey(id: string, keyId: KeyId): Promise<boolean> {
+    const key = await this.load(id);
+    return key?.hasKey(keyId) ?? false;
+  }
+
+  /** Check whether a stored account contains every requested algorithm. */
+  async hasKeys(id: string, keyIds: readonly KeyId[]): Promise<boolean> {
+    const key = await this.load(id);
+    return key?.hasKeys(keyIds) ?? false;
+  }
+
+  /**
+   * Return a live account-backed keypair handle.
+   *
+   * Public metadata remains readable while locked. Accessing its private
+   * bytes requires the owning account to be unlocked; the handle reads through
+   * to the account and therefore does not retain stale secret bytes after lock().
+   */
+  async getKeypair(id: string, keyId: KeyId): Promise<MajikKeypair> {
+    const key = await this.load(id);
+    if (!key) throw new MajikKeyManagerError(`Account not found: ${id}`);
+    return key.getKeypair(keyId);
+  }
+
+  /**
+   * Add supported algorithms after the caller proves mnemonic provenance and
+   * vault authority. Roll back the in-memory cache if persistence fails.
+   */
+  async addKeys(
+    id: string,
+    keyIds: readonly KeyId[],
+    mnemonic: string,
+    passphrase: string,
+  ): Promise<KeyId[]> {
+    const key = await this.load(id);
+    if (!key) throw new MajikKeyManagerError(`Account not found: ${id}`);
+
+    const originalJSON = key.toJSON();
+    const wasUnlocked = key.isUnlocked;
+    let added: KeyId[] | undefined;
+    try {
+      added = await key.addKeys(keyIds, mnemonic, passphrase);
+      if (added.length > 0) await this._persist(key);
+      return added;
+    } catch (error) {
+      if (added && added.length > 0) {
+        const restored = MajikKey.fromJSON(originalJSON);
+        if (wasUnlocked) {
+          try {
+            await restored.unlock(passphrase);
+          } catch {
+            // Keep the restored snapshot locked if rehydration cannot unlock.
+          }
+        }
+        this._cache.set(id, restored);
+      }
+      throw error;
     }
   }
 
@@ -310,8 +392,36 @@ export class MajikKeyManager {
   ): Promise<void> {
     const key = await this.load(id);
     if (!key) throw new MajikKeyManagerError(`Account not found: ${id}`);
-    await key.updatePassphrase(currentPassphrase, newPassphrase);
-    await this._persist(key);
+
+    const originalJSON = key.toJSON();
+    const wasUnlocked = key.isUnlocked;
+    let passphraseUpdated = false;
+
+    try {
+      // MajikKey.updatePassphrase() requires an unlocked account. Unlock only
+      // for this operation when the caller's account was originally locked.
+      if (!wasUnlocked) await key.unlock(currentPassphrase);
+      await key.updatePassphrase(currentPassphrase, newPassphrase);
+      passphraseUpdated = true;
+      await this._persist(key);
+    } catch (error) {
+      // A failed persistence write must not leave the cache using credentials
+      // that the durable adapter did not accept.
+      if (passphraseUpdated) {
+        const restored = MajikKey.fromJSON(originalJSON);
+        if (wasUnlocked) {
+          try {
+            await restored.unlock(currentPassphrase);
+          } catch {
+            // Prefer a locked, original snapshot over retaining new credentials.
+          }
+        }
+        this._cache.set(id, restored);
+      }
+      throw error;
+    } finally {
+      if (!wasUnlocked) this._cache.get(id)?.lock();
+    }
   }
 
   /**
@@ -354,8 +464,19 @@ export class MajikKeyManager {
     //    importFromMnemonicBackup verifies the mnemonic against the backup's
     //    encrypted payload — if it doesn't match, it throws before touching storage.
     const resolvedLabel = label ?? existing.label;
+    const resolvedLanguage = language ?? existing.mnemonicLanguage ?? "en";
+    const wasUnlocked = existing.isUnlocked;
 
-    const resolvedLanguage = language ?? existing.mnemonicLanguage ?? "en"; // NEW
+    // Mnemonic backups recreate derived keys. Re-request every additional
+    // supported stored algorithm so passphrase replacement does not silently
+    // downgrade the account's registry inventory.
+    const supportedKeys = new Set(MajikKey.supportedKeys());
+    const optionalKeys = existing.availableKeys().filter(
+      (keyId) =>
+        !(CORE_KEYS as readonly KeyId[]).includes(keyId) &&
+        supportedKeys.has(keyId) &&
+        KEY_ALGORITHMS[keyId].kind === "stored",
+    );
 
     const freshKey = await MajikKey.importFromMnemonicBackup(
       backup,
@@ -364,6 +485,7 @@ export class MajikKeyManager {
       resolvedLabel,
       {
         mnemonicLanguage: resolvedLanguage,
+        keys: optionalKeys,
       },
     );
 
@@ -377,11 +499,18 @@ export class MajikKeyManager {
       );
     }
 
-    // 4. Atomic swap: remove old, persist new.
-    await this._adapter.remove(existing.id);
-    this._cache.delete(existing.id);
+    // Keep the prior lock state. The imported account is unlocked by the
+    // recovery API, but callers should not gain a longer secret exposure window.
+    if (!wasUnlocked) freshKey.lock();
 
-    await this._persist(freshKey);
+    // Adapter save is an upsert. Persist first so a failed write leaves the
+    // original durable record intact.
+    try {
+      await this._persist(freshKey);
+    } catch (error) {
+      freshKey.lock();
+      throw error;
+    }
     this._cache.set(freshKey.id, freshKey);
 
     return freshKey;
@@ -460,6 +589,7 @@ export class MajikKeyManager {
     passphrase: string,
     label?: string,
     language: MnemonicLanguage = "en",
+    options: Omit<MajikKeyCreateOptions, "mnemonicLanguage"> = {},
   ): Promise<MajikKey> {
     const key = await MajikKey.importFromMnemonicBackup(
       backupBase64,
@@ -467,9 +597,30 @@ export class MajikKeyManager {
       passphrase,
       label,
       {
+        ...options,
         mnemonicLanguage: language,
       },
     );
+    await this.save(key);
+    return key;
+  }
+
+  /** Export an account as the complete binary MJKKEY container. Export locks it. */
+  async exportMJKKEY(id: string): Promise<Uint8Array> {
+    const key = await this.load(id);
+    if (!key) throw new MajikKeyManagerError(`Account not found: ${id}`);
+    return key.toMJKKEYBytes();
+  }
+
+  /** Parse and persist a locked MJKKEY account, rejecting duplicate account IDs. */
+  async importMJKKEY(input: MJKKEYFileLike): Promise<MajikKey> {
+    const key = await MajikKey.fromMJKKEY(input);
+    if (await this.has(key.id)) {
+      key.lock();
+      throw new MajikKeyManagerError(
+        `Account already exists in the keystore: ${key.id}`,
+      );
+    }
     await this.save(key);
     return key;
   }

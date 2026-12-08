@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { MajikKey } from "@majikah/majik-key";
+import { KeyId, MajikKey } from "@majikah/majik-key";
+import { InMemoryKeystoreAdapter } from "../src/core/storage/keystore/adapter-memory";
 
 import {
   MajikKeyClient,
@@ -305,6 +306,42 @@ describe("MajikKeyClient — abstract root client integration suite", () => {
       expect(await client.verifyPassphrase(created.id, "old-pass")).toBe(false);
     });
 
+    it("updates a locked hydrated account without leaving it unlocked", async () => {
+      const adapter = new InMemoryKeystoreAdapter();
+      const firstClient = new TestKeyClient({ adapters: { keys: adapter } });
+      await firstClient.hydrate();
+
+      const mnemonic = await firstClient.generateMnemonic(128);
+      const created = await firstClient.createAccount(
+        mnemonic,
+        "persisted-old-pass",
+        "Persisted Account",
+      );
+      firstClient.lockAccount(created.id);
+
+      const restartedClient = new TestKeyClient({
+        adapters: { keys: adapter },
+      });
+      await restartedClient.hydrate();
+      expect(restartedClient.getActiveAccountKey()?.isLocked).toBe(true);
+
+      await restartedClient.updatePassphrase(
+        created.id,
+        "persisted-old-pass",
+        "persisted-new-pass",
+      );
+
+      expect(await restartedClient.verifyPassphrase(
+        created.id,
+        "persisted-new-pass",
+      )).toBe(true);
+      expect(await restartedClient.verifyPassphrase(
+        created.id,
+        "persisted-old-pass",
+      )).toBe(false);
+      expect(restartedClient.getActiveAccountKey()?.isLocked).toBe(true);
+    });
+
     it("replaces passphrase using mnemonic recovery", async () => {
       const mnemonic = await client.generateMnemonic(128);
       const created = await client.createAccount(
@@ -329,6 +366,116 @@ describe("MajikKeyClient — abstract root client integration suite", () => {
       expect(await client.verifyPassphrase(created.id, "recovered-pass")).toBe(
         true,
       );
+    });
+  });
+
+  describe("Crypto-agile key registry and MJKKEY", () => {
+    it("creates accounts with optional algorithms and exposes registry metadata", async () => {
+      const mnemonic = await client.generateMnemonic(128);
+      const created = await client.createAccount(
+        mnemonic,
+        "registry-pass",
+        "Registry Account",
+        undefined,
+        "en",
+        { keys: [KeyId.ML_DSA_65] },
+      );
+
+      const inventory = await client.listAccountKeys(created.id);
+      expect(inventory.map((entry) => entry.id)).toContain(KeyId.ML_DSA_65);
+      expect(await client.hasAccountKey(created.id, KeyId.ML_DSA_65)).toBe(true);
+      expect(
+        await client.hasAccountKeys(created.id, [
+          KeyId.ED25519,
+          KeyId.ML_DSA_87,
+          KeyId.ML_DSA_65,
+        ]),
+      ).toBe(true);
+      expect(client.getSupportedKeyIds()).toContain(KeyId.ML_DSA_65);
+
+      const keypair = await client.getAccountKeypair(
+        created.id,
+        KeyId.ML_DSA_65,
+      );
+      expect(keypair.id).toBe(KeyId.ML_DSA_65);
+      expect(keypair.isUnlocked).toBe(true);
+      expect(keypair.public.byteLength).toBeGreaterThan(0);
+    });
+
+    it("adds optional algorithms to an existing account", async () => {
+      const mnemonic = await client.generateMnemonic(128);
+      const created = await client.createAccount(
+        mnemonic,
+        "add-key-pass",
+        "Add Key Account",
+      );
+
+      const added = await client.addAccountKeys(
+        created.id,
+        [KeyId.ML_DSA_65],
+        mnemonic,
+        "add-key-pass",
+      );
+
+      expect(added).toContain(KeyId.ML_DSA_65);
+      expect(await client.hasAccountKey(created.id, KeyId.ML_DSA_65)).toBe(true);
+    });
+
+    it("round-trips a locked MJKKEY account", async () => {
+      const mnemonic = await client.generateMnemonic(128);
+      const created = await client.createAccount(
+        mnemonic,
+        "mjkkey-pass",
+        "MJKKEY Account",
+        undefined,
+        "en",
+        { keys: [KeyId.ML_DSA_65] },
+      );
+
+      const bytes = await client.exportAccountMJKKEY(created.id);
+      expect(bytes).toBeInstanceOf(Uint8Array);
+      expect(client.getActiveAccountKey()?.isLocked).toBe(true);
+
+      const importedClient = new TestKeyClient({
+        adapters: { keys: new InMemoryKeystoreAdapter() },
+      });
+      await importedClient.hydrate();
+      const imported = await importedClient.importAccountMJKKEY(bytes);
+
+      expect(imported.id).toBe(created.id);
+      expect(imported.fingerprint).toBe(created.fingerprint);
+      expect(importedClient.getActiveAccountKey()?.isLocked).toBe(true);
+      expect(
+        await importedClient.hasAccountKey(created.id, KeyId.ML_DSA_65),
+      ).toBe(true);
+    });
+
+    it("preserves optional stored algorithms during passphrase replacement", async () => {
+      const mnemonic = await client.generateMnemonic(128);
+      const created = await client.createAccount(
+        mnemonic,
+        "old-registry-pass",
+        "Preserve Registry",
+        undefined,
+        "en",
+        { keys: [KeyId.ML_DSA_65] },
+      );
+      const backup = await client.exportAccountMnemonicBackup(
+        created.id,
+        mnemonic,
+      );
+
+      await client.replacePassphrase(
+        backup,
+        mnemonic,
+        "new-registry-pass",
+        created.id,
+      );
+
+      expect(await client.verifyPassphrase(created.id, "new-registry-pass")).toBe(
+        true,
+      );
+      expect(await client.hasAccountKey(created.id, KeyId.ML_DSA_65)).toBe(true);
     });
   });
 
