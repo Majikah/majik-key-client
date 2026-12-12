@@ -3,7 +3,7 @@
 
 [![Developed by Zelijah](https://img.shields.io/badge/Developed%20by-Zelijah-red?logo=github&logoColor=white&style=for-the-badge)](https://thezelijah.world) ![GitHub Sponsors](https://img.shields.io/github/sponsors/jedlsf?style=for-the-badge&label=Sponsors&link=https%3A%2F%2Fgithub.com%2Fsponsors%2Fjedlsf)
 
-![npm](https://img.shields.io/npm/v/@majikah/majik-key-client) ![npm downloads](https://img.shields.io/npm/dm/@majikah/majik-key-client) ![TypeScript](https://img.shields.io/badge/TypeScript-Ready-blue) [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+![npm](https://img.shields.io/npm/v/@majikah/majik-key-client) ![npm downloads](https://img.shields.io/npm/dm/@majikah/majik-key-client) [![Socket Badge](https://badge.socket.dev/npm/package/@majikah/majik-key-client)](https://badge.socket.dev/npm/package/@majikah/majik-key-client) ![TypeScript](https://img.shields.io/badge/TypeScript-Ready-blue) [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 **Majik Key Client** is the foundational root class that powers all Majikah application clients. It acts as the central orchestration layer for `@majikah/majik-key`, handling everything from multi-account lifecycle management to client state persistence, so downstream apps (like Majik Signature or Majik Buwiz) get unified, battle-tested cryptographic management out of the box.
 
