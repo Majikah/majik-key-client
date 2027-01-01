@@ -18,6 +18,7 @@ class TestKeyClient extends MajikKeyClient<TestContact> {
   public synchronizedAccounts: string[] = [];
   public removedAccounts: string[] = [];
   public resetTriggered = false;
+  public failNextRegistration = false;
 
   protected _buildOwnAccountContact(
     key: MajikKey,
@@ -30,6 +31,10 @@ class TestKeyClient extends MajikKeyClient<TestContact> {
   }
 
   protected _onAccountRegistered(contact: TestContact): void {
+    if (this.failNextRegistration) {
+      this.failNextRegistration = false;
+      throw new Error("Injected account registration failure");
+    }
     this.synchronizedAccounts.push(contact.id);
   }
 
@@ -39,6 +44,20 @@ class TestKeyClient extends MajikKeyClient<TestContact> {
 
   protected async _onResetKeyData(): Promise<void> {
     this.resetTriggered = true;
+  }
+}
+
+class FailAfterWriteKeystoreAdapter extends InMemoryKeystoreAdapter {
+  public failNextSaveAfterWrite = false;
+
+  override async save(
+    account: Parameters<InMemoryKeystoreAdapter["save"]>[0],
+  ): Promise<void> {
+    await super.save(account);
+    if (this.failNextSaveAfterWrite) {
+      this.failNextSaveAfterWrite = false;
+      throw new Error("Injected persistence failure after write");
+    }
   }
 }
 
@@ -146,6 +165,26 @@ describe("MajikKeyClient — abstract root client integration suite", () => {
 
       await client.unlockAccount(created.id, passphrase);
       expect(client.getActiveAccountKey()?.isLocked).toBe(false);
+    });
+
+    it("rolls back a newly stored key when subclass registration fails", async () => {
+      const adapter = new InMemoryKeystoreAdapter();
+      const failingClient = new TestKeyClient({ adapters: { keys: adapter } });
+      await failingClient.hydrate();
+
+      failingClient.failNextRegistration = true;
+      const mnemonic = await failingClient.generateMnemonic(128);
+
+      await expect(
+        failingClient.createAccount(
+          mnemonic,
+          "registration-pass",
+          "Registration Failure",
+        ),
+      ).rejects.toThrow("Injected account registration failure");
+
+      expect(await adapter.count()).toBe(0);
+      expect(failingClient.listOwnAccounts()).toHaveLength(0);
     });
 
     it("imports a mnemonic backup and registers it as an own account", async () => {
@@ -430,6 +469,38 @@ describe("MajikKeyClient — abstract root client integration suite", () => {
       expect(added).toContain(KeyId.ML_DSA_65);
       expect(await client.hasAccountKey(created.id, KeyId.ML_DSA_65)).toBe(true);
       expect(client.getActiveAccountKey()?.isLocked).toBe(true);
+    });
+
+    it("restores the durable key snapshot after an adapter partially writes a key-registry update", async () => {
+      const adapter = new FailAfterWriteKeystoreAdapter();
+      const persistentClient = new TestKeyClient({ adapters: { keys: adapter } });
+      await persistentClient.hydrate();
+
+      const mnemonic = await persistentClient.generateMnemonic(128);
+      const created = await persistentClient.createAccount(
+        mnemonic,
+        "partial-write-pass",
+        "Partial Write Account",
+      );
+
+      adapter.failNextSaveAfterWrite = true;
+      await expect(
+        persistentClient.addAccountKeys(
+          created.id,
+          [KeyId.ML_DSA_65],
+          mnemonic,
+          "partial-write-pass",
+        ),
+      ).rejects.toThrow("Injected persistence failure after write");
+
+      expect(await persistentClient.hasAccountKey(created.id, KeyId.ML_DSA_65))
+        .toBe(false);
+      expect(persistentClient.getActiveAccountKey()?.isLocked).toBe(false);
+
+      const rehydratedClient = new TestKeyClient({ adapters: { keys: adapter } });
+      await rehydratedClient.hydrate();
+      expect(await rehydratedClient.hasAccountKey(created.id, KeyId.ML_DSA_65))
+        .toBe(false);
     });
 
     it("imports a standalone keypair after verifying mnemonic provenance and preserves lock state", async () => {
