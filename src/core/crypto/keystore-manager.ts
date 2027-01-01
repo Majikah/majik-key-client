@@ -352,9 +352,32 @@ export class MajikKeyManager {
    */
   async delete(id: string): Promise<void> {
     await this._withWriteLock(async () => {
-      await this._adapter.remove(id);
-      this._cache.get(id)?.lock();
-      this._cache.delete(id);
+      const previousJSON = await this._adapter.getById(id);
+      const previousCached = this._cache.get(id);
+
+      try {
+        await this._adapter.remove(id);
+        previousCached?.lock();
+        this._cache.delete(id);
+      } catch (error) {
+        if (previousJSON) {
+          try {
+            // A remote/custom adapter may delete first and reject afterwards.
+            await this._adapter.save(previousJSON);
+          } catch (rollbackError) {
+            throw new MajikKeyManagerError(
+              `delete: failed to remove account "${id}" and could not restore its previous durable snapshot`,
+              new AggregateError(
+                [error, rollbackError],
+                "delete persistence rollback failed",
+              ),
+            );
+          }
+        }
+
+        if (previousCached) this._cache.set(id, previousCached);
+        throw error;
+      }
     });
   }
 

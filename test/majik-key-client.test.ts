@@ -61,6 +61,19 @@ class FailAfterWriteKeystoreAdapter extends InMemoryKeystoreAdapter {
   }
 }
 
+class FailAfterRemoveKeystoreAdapter extends InMemoryKeystoreAdapter {
+  public failNextRemoveAfterDelete = false;
+
+  override async remove(id: string): Promise<boolean> {
+    const removed = await super.remove(id);
+    if (this.failNextRemoveAfterDelete) {
+      this.failNextRemoveAfterDelete = false;
+      throw new Error("Injected removal failure after delete");
+    }
+    return removed;
+  }
+}
+
 // ─── Test Suite ───────────────────────────────────────────────────────────────
 
 describe("MajikKeyClient — abstract root client integration suite", () => {
@@ -165,6 +178,30 @@ describe("MajikKeyClient — abstract root client integration suite", () => {
 
       await client.unlockAccount(created.id, passphrase);
       expect(client.getActiveAccountKey()?.isLocked).toBe(false);
+    });
+
+    it("restores durable account data when an adapter deletes and then rejects removal", async () => {
+      const adapter = new FailAfterRemoveKeystoreAdapter();
+      const persistentClient = new TestKeyClient({ adapters: { keys: adapter } });
+      await persistentClient.hydrate();
+
+      const mnemonic = await persistentClient.generateMnemonic(128);
+      const created = await persistentClient.createAccount(
+        mnemonic,
+        "partial-remove-pass",
+        "Partial Remove Account",
+      );
+
+      adapter.failNextRemoveAfterDelete = true;
+      await expect(
+        persistentClient.removeOwnAccount(created.id),
+      ).rejects.toThrow("Injected removal failure after delete");
+
+      expect(persistentClient.getOwnAccountById(created.id)).toBeDefined();
+      expect(await adapter.exists(created.id)).toBe(true);
+      expect((await adapter.getById(created.id))?.label).toBe("Partial Remove Account");
+      expect((await persistentClient.keyManager.load(created.id))?.label)
+        .toBe("Partial Remove Account");
     });
 
     it("rolls back a newly stored key when subclass registration fails", async () => {
