@@ -26,8 +26,8 @@ import {
   SerializedIdentity,
 } from "@majikah/majik-key";
 import type { MajikCompositeKeypair, MajikKeypairInput } from "@majikah/majik-key";
-import { MajikKeyStorageAdapter } from "../storage/keystore/_types";
-import { InMemoryKeystoreAdapter } from "../storage/keystore/adapter-memory";
+import { MajikKeyStorageAdapter } from "../storage/keystore/_types.js";
+import { InMemoryKeystoreAdapter } from "../storage/keystore/adapter-memory.js";
 
 // ─── Error ────────────────────────────────────────────────────────────────────
 

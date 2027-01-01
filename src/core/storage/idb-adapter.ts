@@ -1,4 +1,4 @@
-import { MajikStorageAdapter } from "./storage-adapter";
+import { MajikStorageAdapter } from "./storage-adapter.js";
 
 export class IDBGenericAdapter<
   T extends { id: string },

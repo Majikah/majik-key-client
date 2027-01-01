@@ -1,5 +1,16 @@
 # Release Notes
 
+## 1.6.1
+
+### Fixed
+
+- Emit explicit `.js` relative specifiers throughout the published ESM module graph, including directory-barrel imports, so strict native Node ESM resolution can load the package root.
+- Add a native Node ESM smoke test for the built package entry point and run it in the Node.js 22/24 CI matrix.
+
+### Verification
+
+CI results for type-check, tests, build, and native Node ESM import are the authoritative release checks. Do not treat this release note as a claim that those checks have passed.
+
 ## 1.6.0
 
 ### Added

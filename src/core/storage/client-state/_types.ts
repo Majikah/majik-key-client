@@ -8,7 +8,7 @@
  * adapter only moves bytes.
  */
 
-import { MajikStorageAdapter } from "../storage-adapter";
+import { MajikStorageAdapter } from "../storage-adapter.js";
 
 // ---------------------------------------------------------------------------
 // Storage entry — the unit that adapters read and write

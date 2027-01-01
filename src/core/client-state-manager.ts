@@ -1,6 +1,6 @@
 // core/client-state/base-client-state-manager.ts
 
-import { AccountOrderValue, ClientStateEntry, ClientStateStorageAdapter, InMemoryClientStateAdapter, MajikStorageAdapter } from "./storage";
+import { AccountOrderValue, ClientStateEntry, ClientStateStorageAdapter, InMemoryClientStateAdapter, MajikStorageAdapter } from "./storage/index.js";
 
 
 export const BASE_CLIENT_STATE_KEYS = {

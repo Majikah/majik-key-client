@@ -45,3 +45,6 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Native Node ESM smoke test
+        run: npm run test:esm

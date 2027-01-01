@@ -18,9 +18,9 @@
  * the adapter contract is identical to the IDB and memory variants.
  */
 
-import type { ClientStateEntry, ClientStateStorageAdapter } from "./_types";
-import type { SQLiteDatabase } from "../sql-db-manager";
-import { MAJIKAH_SQL_TABLE_MAJIK_KEY_CLIENT_STATE } from "../sql-schema";
+import type { ClientStateEntry, ClientStateStorageAdapter } from "./_types.js";
+import type { SQLiteDatabase } from "../sql-db-manager.js";
+import { MAJIKAH_SQL_TABLE_MAJIK_KEY_CLIENT_STATE } from "../sql-schema.js";
 
 const TABLE = MAJIKAH_SQL_TABLE_MAJIK_KEY_CLIENT_STATE;
 

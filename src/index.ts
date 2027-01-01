@@ -1,8 +1,8 @@
-export * from "./majik-key-client";
+export * from "./majik-key-client.js";
 
-export * from "./core/crypto/keystore-manager";
-export * from "./core/storage";
+export * from "./core/crypto/keystore-manager.js";
+export * from "./core/storage/index.js";
 
 
 
-export * from "./core/client-state-manager";
+export * from "./core/client-state-manager.js";

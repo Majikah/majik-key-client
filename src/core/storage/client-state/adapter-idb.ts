@@ -13,8 +13,8 @@
  * and contact adapters.
  */
 
-import type { ClientStateEntry } from "./_types";
-import { IDBGenericAdapter } from "../idb-adapter";
+import type { ClientStateEntry } from "./_types.js";
+import { IDBGenericAdapter } from "../idb-adapter.js";
 
 const IDB_DB_NAME = "majik-client-state";
 const IDB_STORE_NAME = "client-state";

@@ -2,7 +2,7 @@
   "name": "@majikah/majik-key-client",
   "type": "module",
   "description": "Foundational Majikah client orchestration for crypto-agile accounts, keypair lifecycle, and persistent client state.",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "license": "Apache-2.0",
   "author": "Zelijah",
   "main": "./dist/index.js",
@@ -49,7 +49,8 @@
     "prepublishOnly": "npm run build",
     "package": "npm run build && npm version patch && git push && git push --tags",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:esm": "node scripts/native-esm-smoke.mjs"
   },
   "dependencies": {
     "@majikah/majik-contact": "^1.0.0",

@@ -1,5 +1,5 @@
 import { MajikKeyJSON } from "@majikah/majik-key";
-import { MajikKeyStorageAdapter } from "./_types";
+import { MajikKeyStorageAdapter } from "./_types.js";
 
 export class InMemoryKeystoreAdapter implements MajikKeyStorageAdapter {
   private _store: Map<string, MajikKeyJSON> = new Map();

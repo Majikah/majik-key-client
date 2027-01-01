@@ -24,13 +24,13 @@ import {
 } from "@majikah/majik-key";
 import type { MajikCompositeKeypair, MajikKeypairInput } from "@majikah/majik-key";
 
-import { MajikKeyManager } from "./core/crypto/keystore-manager";
-import { MajikKeyStorageAdapter } from "./core/storage/keystore/_types";
-import { InMemoryKeystoreAdapter } from "./core/storage/keystore/adapter-memory";
+import { MajikKeyManager } from "./core/crypto/keystore-manager.js";
+import { MajikKeyStorageAdapter } from "./core/storage/keystore/_types.js";
+import { InMemoryKeystoreAdapter } from "./core/storage/keystore/adapter-memory.js";
 
-import { ClientStateStorageAdapter, SQLiteDatabase } from "./core/storage";
-import { InMemoryClientStateAdapter } from "./core/storage/client-state/adapter-memory";
-import { MajikKeyClientStateManager } from "./core/client-state-manager";
+import { ClientStateStorageAdapter, SQLiteDatabase } from "./core/storage/index.js";
+import { InMemoryClientStateAdapter } from "./core/storage/client-state/adapter-memory.js";
+import { MajikKeyClientStateManager } from "./core/client-state-manager.js";
 
 /** Optional stored algorithms to derive in addition to Majik Key's core set. */
 export type MajikKeyClientKeyOptions = Omit<

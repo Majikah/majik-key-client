@@ -1,4 +1,4 @@
-import { SQLiteTransport } from "./sqlite-transport";
+import { SQLiteTransport } from "./sqlite-transport.js";
 
 export class SQLiteDatabase {
   constructor(private transport: SQLiteTransport) {}

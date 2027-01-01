@@ -1,5 +1,5 @@
 import { MajikKeyJSON } from "@majikah/majik-key";
-import { IDBGenericAdapter } from "../idb-adapter";
+import { IDBGenericAdapter } from "../idb-adapter.js";
 
 const IDB_DB_NAME = "majik-keys";
 const IDB_STORE_NAME = "identities";
