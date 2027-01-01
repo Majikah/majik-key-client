@@ -20,13 +20,12 @@ import {
   MajikKeyCreateOptions,
   MajikKeyJSON,
   MajikKeypair,
-  MajikCompositeKeypair,
-  MajikKeypairInput,
   KeyInfo,
   MJKKEYFileLike,
   MnemonicLanguage,
   SerializedIdentity,
 } from "@majikah/majik-key";
+import type { MajikCompositeKeypair, MajikKeypairInput } from "@majikah/majik-key";
 import { MajikKeyStorageAdapter } from "../storage/keystore/_types";
 import { InMemoryKeystoreAdapter } from "../storage/keystore/adapter-memory";
 
@@ -230,8 +229,29 @@ export class MajikKeyManager {
    */
   async save(key: MajikKey): Promise<void> {
     await this._withWriteLock(async () => {
-      await this._persist(key);
-      this._cache.set(key.id, key);
+      const previousJSON = await this._adapter.getById(key.id);
+      const previousCached = this._cache.get(key.id);
+
+      try {
+        await this._persist(key);
+        this._cache.set(key.id, key);
+      } catch (error) {
+        try {
+          if (previousJSON) await this._adapter.save(previousJSON);
+          else await this._adapter.remove(key.id);
+
+          if (previousCached) this._cache.set(key.id, previousCached);
+          else this._cache.delete(key.id);
+        } catch (rollbackError) {
+          if (previousCached) this._cache.set(key.id, previousCached);
+          else this._cache.delete(key.id);
+          throw new MajikKeyManagerError(
+            `save: failed to persist account "${key.id}" and could not restore its prior state`,
+            new AggregateError([error, rollbackError], "save persistence rollback failed"),
+          );
+        }
+        throw error;
+      }
     });
   }
 
@@ -252,8 +272,21 @@ export class MajikKeyManager {
           `Account already exists in the keystore: ${key.id}`,
         );
       }
-      await this._persist(key);
-      this._cache.set(key.id, key);
+      try {
+        await this._persist(key);
+        this._cache.set(key.id, key);
+      } catch (error) {
+        try {
+          await this._adapter.remove(key.id);
+          this._cache.delete(key.id);
+        } catch (rollbackError) {
+          throw new MajikKeyManagerError(
+            `saveNew: failed to persist new account "${key.id}" and could not remove a partial write`,
+            new AggregateError([error, rollbackError], "saveNew persistence rollback failed"),
+          );
+        }
+        throw error;
+      }
     });
   }
 
@@ -308,6 +341,7 @@ export class MajikKeyManager {
   async delete(id: string): Promise<void> {
     await this._withWriteLock(async () => {
       await this._adapter.remove(id);
+      this._cache.get(id)?.lock();
       this._cache.delete(id);
     });
   }

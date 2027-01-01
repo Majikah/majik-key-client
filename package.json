@@ -1,8 +1,8 @@
 {
   "name": "@majikah/majik-key-client",
   "type": "module",
-  "description": "The base parent client class for Majikah applications, centralizing post-quantum cryptographic account management, keystores, and client state.",
-  "version": "1.1.0",
+  "description": "Foundational Majikah client orchestration for crypto-agile accounts, keypair lifecycle, and persistent client state.",
+  "version": "1.6.0",
   "license": "Apache-2.0",
   "author": "Zelijah",
   "main": "./dist/index.js",
@@ -32,14 +32,18 @@
     "hybrid-cryptography",
     "client-state",
     "data-integrity",
-    "typescript"
+    "typescript",
+    "crypto-agility",
+    "keypair-composition",
+    "mjkkey",
+    "rfc-10073"
   ],
   "homepage": "https://github.com/Majikah/majik-key-client#readme",
   "bugs": {
     "url": "https://github.com/Majikah/majik-key-client/issues"
   },
   "scripts": {
-    "update": "npm install @majikah/majik-key@latest @majikah/majik-contact@latest",
+    "update": "npm install @majikah/majik-key@^1.6.0 @majikah/majik-contact@^1.0.0",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "prepublishOnly": "npm run build",
@@ -49,11 +53,14 @@
   },
   "dependencies": {
     "@majikah/majik-contact": "^1.0.0",
-    "@majikah/majik-key": "^1.4.0"
+    "@majikah/majik-key": "^1.6.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }
