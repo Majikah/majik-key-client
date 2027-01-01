@@ -876,6 +876,9 @@ export abstract class MajikKeyClient<
       }
 
       const contact = this._buildOwnAccountContact(key, meta);
+      if (replacingSameAccount && previousKey && !previousKey.isUnlocked) {
+        key.lock();
+      }
       if (replacingSameAccount) {
         await this._keys.save(key);
       } else {

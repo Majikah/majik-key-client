@@ -199,7 +199,7 @@ describe("MajikKeyClient — abstract root client integration suite", () => {
           passphrase,
           "Duplicate",
         ),
-      ).rejects.toThrowError(MajikKeyClientError);
+      ).rejects.toThrow(/already exists/i);
 
       // Duplicate import must not replace the existing encrypted record.
       expect((await client.keyManager.load(created.id))?.label).toBe("Original");
@@ -401,6 +401,14 @@ describe("MajikKeyClient — abstract root client integration suite", () => {
       expect(keypair.id).toBe(KeyId.ML_DSA_65);
       expect(keypair.isUnlocked).toBe(true);
       expect(keypair.public.byteLength).toBeGreaterThan(0);
+    });
+
+    it("exposes all native RFC 10073 composite profiles supported by Majik Key 1.6.0", () => {
+      const supported = client.getSupportedKeyIds();
+
+      expect(supported).toContain(KeyId.COMPOSITE_ML_DSA_44_ED25519);
+      expect(supported).toContain(KeyId.COMPOSITE_ML_DSA_65_ED25519);
+      expect(supported).toContain(KeyId.COMPOSITE_ML_DSA_65_ECDSA_P256);
     });
 
     it("adds optional algorithms to an existing account", async () => {
