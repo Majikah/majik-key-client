@@ -1,122 +1,111 @@
 # Security Policy
 
-Majik Key handles private key material for the Majikah ecosystem. We take reports of security issues seriously and appreciate the work of anyone who takes the time to responsibly disclose one.
+Majik Key Client orchestrates account lifecycle, key registry operations,
+application-specific registration hooks, and persistence adapters around
+`@majikah/majik-key`. This policy covers vulnerabilities in this client
+package and its integration boundaries. Cryptographic implementation findings
+belong in the upstream Majik Key security process.
 
-This document covers how to report a vulnerability, what's in and out of scope, and an honest summary of the library's current security architecture and known limitations.
+## Reporting a vulnerability
 
----
+Please do not disclose security vulnerabilities in public issues or pull
+requests.
 
-## Reporting a Vulnerability
+Report privately through
+[GitHub Security Advisories](https://github.com/Majikah/majik-key-client/security)
+or email [business@majikah.solutions](mailto:business@majikah.solutions)
+with `SECURITY` in the subject line.
 
-**Please do not open a public GitHub issue for security vulnerabilities.**
+Include the affected package version, runtime and adapter, a concise impact
+description, and reproducible steps or a minimal proof of concept. Do not
+include real mnemonics, passphrases, private keys, or customer data in a
+report.
 
-Report privately via:
+Reports are reviewed on a best-effort basis. The project does not promise a
+contractual response or remediation timeline. Coordinated disclosure is
+preferred; reporter credit is optional.
 
-1. **GitHub Private Vulnerability Reporting**  — [github.com/Majikah/majik-key/security](https://github.com/Majikah/majik-key/security)
-2. **Email** — [business@majikah.solutions](mailto:business@majikah.solutions), with `SECURITY` in the subject line
+## Supported versions
 
-Please include:
-- A description of the issue and its potential impact
-- Steps to reproduce, or a minimal proof-of-concept
-- The affected version(s), and whether the issue is in this package or a dependency
-- Whether the issue is in the core cryptographic path
-
-**This is a small, independently maintained project — response times are best-effort, not a contractual SLA.** In good faith, we aim to:
-
-| Stage                                   | Target                               |
-| --------------------------------------- | ------------------------------------ |
-| Initial acknowledgment                  | Within 5 business days               |
-| Preliminary assessment                  | Within 10 business days              |
-| Fix or mitigation, for confirmed issues | Best-effort, prioritized by severity |
-
-We will keep you informed as the report is triaged and credit reporters (if desired) once a fix ships, in line with the [Disclosure Policy](#disclosure-policy) below.
-
-
----
-
-## Supported Versions
-
-Majik Key is under active development. Until a formal LTS/support policy is published, please assume that **only the latest published version on npm** receives security fixes, and update accordingly. If you're running an older version and are unsure whether a known issue affects you, ask via the contact above.
-
----
+Until a formal long-term-support policy is published, security fixes target
+the latest published version of this package. Upgrade to the latest release
+before reporting an issue that may already have been addressed.
 
 ## Scope
 
-**In scope:**
-- The `@majikah/majik-key` package itself: key derivation, encryption/decryption logic, KDF implementation, serialization formats, and the public API surface.
-- Misuse-resistant design issues — e.g. an API that makes it easy to accidentally leak key material.
+In scope:
 
-**Out of scope (but still worth reporting responsibly if found):**
-- Vulnerabilities in upstream dependencies (`@scure/bip39`, `@noble/*`, `@stablelib/*`, `hash-wasm`, `ed2curve`, etc.) — please also report these upstream.
-- Vulnerabilities in the optional Web3 peer dependencies (`@scure/btc-signer`, `@solana/kit`).
-- Issues that require an already-compromised runtime (e.g. a malicious browser extension with full page access, or a rooted/jailbroken device with a compromised OS) to exploit. We're still interested in hearing about these, but they're a different risk class than a flaw in this library's own logic.
-- Social engineering, or vulnerabilities in downstream applications that misuse the API in ways the documentation explicitly warns against (see "Known Limitations" below).
+- Account creation, import, replacement, removal, hydration, ordering, and
+  reset behavior implemented by this package.
+- Incorrect duplicate handling, inconsistent state between a keystore and
+  client contact directory, or failure to recover safely from adapter errors.
+- Exposure of mnemonics, passphrases, or private-key material through this
+  package's APIs, errors, events, logs, or persistence orchestration.
+- Unsafe assumptions about account lock state, standalone keypair imports,
+  MJKC bundle ownership, or caller-visible key registry metadata.
 
----
+Report cryptographic algorithm, key derivation, KDF, authenticated-encryption,
+key validation, and Majik Key serialization vulnerabilities to
+[Majik Key Security](https://github.com/Majikah/majik-key/security). If an
+issue crosses both packages, report it to both projects and explain the
+cross-package impact.
 
-## Security Architecture Summary
+Upstream dependency issues should also be reported to their respective
+maintainers. Security findings that require a fully compromised runtime,
+malicious browser extension with equivalent page privileges, or compromised
+host operating system are outside this package's normal threat boundary,
+although responsible reports are still welcome.
 
-For full detail, see the [README](./README.md). Short version, for anyone triaging a report:
+## Handling key material
 
-- **Encryption at rest, not hashing.** Private keys (X25519, ML-KEM-768, Ed25519, ML-DSA-87, and the default Bitcoin key) are never stored in plaintext. Each is encrypted with **AES-256-GCM**, using a key derived from the account passphrase via **Argon2id** (64 MB memory / 3 iterations / 4 parallel lanes).
-- **Argon2id implementation.** WASM-accelerated (`hash-wasm`) when available in the runtime, with an automatic fallback to a pure-JS implementation (`@noble/hashes`) if WASM is unavailable or fails at runtime. Output is bit-identical between the two, so this fallback never silently weakens the derived key.
-- **Legacy KDF (v1).** Older accounts encrypted with PBKDF2-SHA256 can still be unlocked for backward compatibility. New accounts, and any account whose passphrase is changed, are always encrypted under Argon2id (v2). If you're auditing an account, check `kdfVersion`/`isArgon2id` before assuming the stronger KDF is in use.
-- **Post-quantum posture.** ML-KEM-768 (FIPS-203) and ML-DSA-87 (FIPS-204) are included alongside their classical counterparts (X25519, Ed25519) on every new account. This is a defense-in-depth posture against future quantum attacks on the classical primitives, not a claim that the classical primitives are currently broken.
-- **No network calls during key generation or derivation.** Everything is computed locally, verifiable directly in source.
-- **One Ed25519 keypair, two roles.** The account's X25519 identity/encryption key is derived by converting the same Ed25519 keypair used for message signing (via `ed2curve`), not generated independently. This is an intentional design choice, not a bug — but it means the two roles are not cryptographically independent of each other, only domain-separated by the conversion.
+- `MajikKeyJSON` and binary `.mjkkey` account containers store private-key
+  material encrypted at rest. They are still sensitive account-recovery
+  artifacts and must be protected from unauthorized access.
+- `getAccountKeypair()` returns an account-backed handle. Its public metadata
+  can be read while locked; accessing its private bytes requires an unlocked
+  account. Do not log, serialize, cache, or retain those private bytes longer
+  than necessary.
+- `MajikKeypair.toJSON()`, `toJSONBase64()`, and `toCBOR()` export
+  standalone private-key material in plaintext. These are not encrypted
+  backups. Protect them in memory, storage, and transit as you would raw
+  private keys.
+- `composeAccountKeypair()` returns a disposable MJKC v1 bundle. Its
+  `private` encoding and `getComponent()` private-key values contain
+  plaintext secrets. Call `destroy()` or `dispose()` promptly, and wipe any
+  detached private buffers your application obtains or creates.
+- A mnemonic and vault passphrase serve separate purposes when importing a
+  standalone keypair: the mnemonic establishes deterministic provenance and
+  the passphrase authorizes modifying the encrypted account. Do not send either
+  value to a remote service merely to enable an algorithm.
+- Locking an account is best-effort exposure reduction. JavaScript runtimes
+  cannot guarantee forensic erasure of every historical copy of a byte array,
+  typed array, or string.
 
----
+## Storage adapters and application hooks
 
-## Known Limitations & Honest Caveats
+Applications supply or configure persistence adapters and subclass hooks.
+Those components are part of the effective security boundary:
 
-We'd rather you read this here than discover it the hard way:
+- Restrict access to persistent adapter storage and encrypt any application
+  data the adapter stores outside the encrypted Majik Key account JSON.
+- A custom adapter should implement writes and removals with well-defined
+  failure behavior. The client attempts compensating rollback when a write,
+  removal, or registration hook fails, but it cannot promise atomicity across
+  an arbitrary remote store and an application-owned directory.
+- Do not make event handlers, logs, analytics, or error-reporting services
+  capture mnemonic phrases, passphrases, standalone private-key exports, or
+  MJKC private bundles.
+- Do not infer authenticated algorithm negotiation, downgrade resistance,
+  transcript binding, or a reviewed hybrid combiner from the presence of
+  multiple algorithms in an account or generic MJKC bundle. Those properties
+  must be defined and enforced by the consuming protocol.
 
-- **JavaScript cannot guarantee memory is wiped.** `lock()` drops references to decrypted key material so it becomes eligible for garbage collection, but this library cannot force immediate, guaranteed erasure of that memory (no `mlock`-equivalent, no guaranteed zeroing). Treat `lock()` as "best-effort minimization of exposure window," not as a hard security boundary against, e.g., a memory-dumping attacker who is already running arbitrary code in the same process.
-- **`toMnemonicJSON()` is a plaintext export, not a safe-storage format.** Unlike `toJSON()`/`toString()` (which never contain raw key material), `toMnemonicJSON()` embeds the raw mnemonic words — and, if supplied, the passphrase — in plaintext. It exists as a transport convenience, not an at-rest format. Storing its output unencrypted is equivalent to storing the mnemonic itself unencrypted.
-- **`toDangerousJSON()` / `fromDangerousJSON()` skip encryption entirely by design.** No KDF, no AES-GCM — instant reconstruction of a fully unlocked key from raw bytes. This exists for one narrow, intentional use case: injecting a pre-unlocked signing key into a trusted server process from a secrets manager at boot. It is not intended for anything that touches a client, a database, a log, or the network. Misuse of this API is a design trade-off we've made deliberately, not a bug — but we're glad to hear feedback on it.
-- **Web3 (Bitcoin/Solana) support is explicitly experimental.** The `web3` namespace, its Bitcoin/Solana derivation paths, and related methods are marked `@experimental` throughout the codebase and may change without a major version bump. Bitcoin key derivation happens by default on every new account (BIP-32/84, domain-separated path); Solana key material is derived on demand from the Ed25519 signing key. If you're relying on either for production custody of real funds, review the derivation paths and threat model carefully — this code has had less scrutiny than the core identity/signing/encryption paths.
-- **This library has not undergone a public, independent third-party security audit as of this writing.** If that changes, this section will be updated with a link to the report. Until then, treat the cryptographic design as reviewed by the maintainers and the open-source community, not as formally audited.
-- **Passphrase strength is the caller's responsibility.** Argon2id makes brute-forcing a weak passphrase slower, not impossible. This library validates passphrase presence/format but cannot enforce entropy — choose (or require your users to choose) a strong, unique passphrase.
-- **A lost mnemonic is unrecoverable, by design.** There is no backdoor, master key, or recovery mechanism. This is the intended security model for a self-custodial identity library, but it means user error (losing the mnemonic) has the same practical outcome as a successful attack (permanent loss of access).
+## Security review limitations
 
----
+This package provides orchestration and storage coordination, not a formal
+security certification. A version number, algorithm inventory, successful
+build, or passing automated tests is not evidence of an independent security
+audit. Review the source, dependency versions, adapter implementation, and
+application threat model before relying on it in a high-assurance deployment.
 
-## Coordinated Disclosure
-
-We follow standard coordinated disclosure practice: we ask for the opportunity to investigate and ship a fix before any details are made public, and we're happy to credit reporters (by name, handle, or anonymously — your choice) in release notes once a fix ships, unless you'd prefer not to be mentioned at all.
-
-Thank you for helping keep Majik Key and the Majikah ecosystem safe.
-
----
-
-**Contact:** [business@majikah.solutions](mailto:business@majikah.solutions)
-
-## Consumer integration boundaries
-
-This package orchestrates account lifecycle and persistence; it does not make
-protocol-level algorithm negotiation decisions for consuming applications.
-
-- **Treat keypair handles as secret-capable objects.** `getAccountKeypair()`
-  returns an account-backed handle. Its `private` accessor exposes live
-  secret bytes only while the account is unlocked. Do not log, serialize, cache,
-  or retain those bytes beyond the operation that needs them.
-- **Do not confuse public and private exports.** The keypair handle's standalone
-  JSON and CBOR exports contain unencrypted private-key material. They are not
-  keystore backups and must be handled like raw private keys.
-- **Prefer safe-at-rest account formats.** `MajikKeyJSON` and `.mjkkey`
-  contain encrypted secret-key material. The MJKKEY export path locks the
-  account before serialization; applications should still treat the resulting
-  file as sensitive recovery material and protect it from unauthorized access.
-- **Keep account secrets local.** The client does not upload mnemonic phrases,
-  passphrases, or raw secret keys. Applications remain responsible for any
-  network synchronization they add around their storage adapters.
-- **Require proof before adding algorithms.** Adding key material requires the
-  account's original mnemonic and current vault passphrase. Do not collect or
-  transmit either value to a service merely to make algorithm selection work.
-- **Do not infer protocol security from key inventory.** The presence of ML-KEM,
-  ML-DSA, or another post-quantum algorithm does not itself provide authenticated
-  negotiation, downgrade protection, transcript binding, or a reviewed hybrid
-  combiner. Those requirements belong to the consuming protocol.
-- **Validate restored data at the library boundary.** Use Majik Key's
-  `fromJSON()` / `fromMJKKEY()` parsers rather than interpreting key registry
-  entries or CBOR fields independently in application code.
+Thank you for helping keep Majik Key Client and the Majikah ecosystem safe.

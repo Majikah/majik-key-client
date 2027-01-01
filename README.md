@@ -151,6 +151,52 @@ version can create. Use `listAccountKeys()`, `hasAccountKey()`, and
 returns an account-backed handle: public metadata remains accessible while the
 account is locked, while private-key access requires it to be unlocked.
 
+### Standalone keypair import and ordered composition
+
+A standalone keypair can be added only when it matches the account's original
+mnemonic and the caller supplies the current vault passphrase. The core library
+validates both proofs and preserves the account's lock state.
+
+```ts
+const source = await client.getAccountKeypair(accountId, KeyId.ML_DSA_65);
+
+// Standalone JSON exports contain unencrypted private bytes.
+// Protect this value in transit and storage, and wipe its private array.
+const exported = source.toJSON();
+
+const addedKeyId = await client.addAccountKeypair(
+  accountId,
+  exported,
+  mnemonic,
+  passphrase,
+);
+exported.private.fill(0);
+```
+
+To package existing stored keys in a stable input order, use the disposable
+MJKC v1 container:
+
+```ts
+const bundle = await client.composeAccountKeypair(accountId, [
+  KeyId.ED25519,
+  KeyId.ML_DSA_87,
+]);
+
+try {
+  const publicBundle = bundle.public;
+  // Consume the public bundle as required by your application protocol.
+  // Any private bundle bytes are plaintext and must be handled as secrets.
+} finally {
+  bundle.destroy();
+}
+```
+
+MJKC is an ordered container of independent keypairs. It is not an RFC 10073
+native composite algorithm, a signature combiner, or a key-agreement scheme.
+Use a dedicated `KeyId.COMPOSITE_*` profile when the consuming protocol
+specifically requires a standardized native composite algorithm. Available
+profiles can be discovered through `getSupportedKeyIds()`.
+
 ### Portable MJKKEY accounts
 
 The client can export and import the binary `.mjkkey` account container:
@@ -176,5 +222,6 @@ Passphrase replacement automatically re-derives the account's additional
 supported stored algorithms. MJKKEY is the preferred artifact when the goal is
 to transfer the existing account registry as a whole.
 
-For security-sensitive integrations, follow [SECURITY.md](./SECURITY.md) and
+For migration details, see the [Upgrade Guide](./docs/UPGRADE_GUIDE.md) and
+[Release Notes](./docs/RELEASE_NOTES.md). For security-sensitive integrations,
 the underlying [Majik Key crypto-agility contract](https://github.com/Majikah/majik-key/blob/main/CRYPTO_AGILITY.md).
