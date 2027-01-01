@@ -22,6 +22,7 @@ import {
   MJKKEYFileLike,
   MnemonicLanguage,
 } from "@majikah/majik-key";
+import type { MajikCompositeKeypair, MajikKeypairInput } from "@majikah/majik-key";
 
 import { MajikKeyManager } from "./core/crypto/keystore-manager";
 import { MajikKeyStorageAdapter } from "./core/storage/keystore/_types";
@@ -345,7 +346,13 @@ export abstract class MajikKeyClient<
    * Debounce timer used for account-order persistence.
    * @internal
    */
-  private _autosaveOrderTimer: number | null = null;
+  private _autosaveOrderTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * A currently running debounced account-order persistence operation.
+   * Reset waits for this task before clearing client state.
+   */
+  private _autosaveOrderTask: Promise<void> | null = null;
 
   /**
    * Creates a new Majikah application client.
@@ -615,12 +622,32 @@ export abstract class MajikKeyClient<
    */
   protected _scheduleOrderSave(): void {
     if (this._autosaveOrderTimer !== null) {
-      window.clearTimeout(this._autosaveOrderTimer);
+      globalThis.clearTimeout(this._autosaveOrderTimer);
     }
-    this._autosaveOrderTimer = window.setTimeout(() => {
-      void this._persistAccountOrder();
+    this._autosaveOrderTimer = globalThis.setTimeout(() => {
       this._autosaveOrderTimer = null;
-    }, 300) as unknown as number;
+      const task = this._persistAccountOrder();
+      const trackedTask = task.finally(() => {
+        if (this._autosaveOrderTask === trackedTask) {
+          this._autosaveOrderTask = null;
+        }
+      });
+      this._autosaveOrderTask = trackedTask;
+    }, 300);
+  }
+
+  /**
+   * Cancels a pending account-order debounce timer.
+   *
+   * @remarks
+   * The active persistence task, if one has already started, is tracked
+   * separately and must be awaited before clearing state.
+   */
+  private _cancelOrderSave(): void {
+    if (this._autosaveOrderTimer !== null) {
+      globalThis.clearTimeout(this._autosaveOrderTimer);
+      this._autosaveOrderTimer = null;
+    }
   }
 
   /**
@@ -691,10 +718,25 @@ export abstract class MajikKeyClient<
         ...keyOptions,
         mnemonicLanguage,
       });
-      await this._keys.save(key);
-      const contact = this._buildOwnAccountContact(key, meta);
-      await this._registerOwnAccount(contact);
-      this._emitBase("new-account", contact);
+      await this._keys.saveNew(key);
+      try {
+        const contact = this._buildOwnAccountContact(key, meta);
+        await this._registerOwnAccount(contact);
+        this._emitBase("new-account", contact);
+      } catch (registrationError) {
+        try {
+          await this._keys.delete(key.id);
+        } catch (rollbackError) {
+          throw new MajikKeyClientError(
+            "Account registration failed and the newly persisted key could not be rolled back",
+            new AggregateError(
+              [registrationError, rollbackError],
+              "createAccount rollback failed",
+            ),
+          );
+        }
+        throw registrationError;
+      }
       return { id: key.id, fingerprint: key.fingerprint, backup: key.backup };
     } catch (err) {
       this._emitBase("error", err, { context: "createAccount" });
@@ -737,14 +779,24 @@ export abstract class MajikKeyClient<
         language,
         keyOptions,
       );
-      if (this.getOwnAccountById(key.id)) {
-        throw new MajikKeyClientError(
-          "Account with the same ID already exists",
-        );
+      try {
+        const contact = this._buildOwnAccountContact(key, meta);
+        await this._registerOwnAccount(contact);
+        this._emitBase("new-account", contact);
+      } catch (registrationError) {
+        try {
+          await this._keys.delete(key.id);
+        } catch (rollbackError) {
+          throw new MajikKeyClientError(
+            "Backup registration failed and the newly imported key could not be rolled back",
+            new AggregateError(
+              [registrationError, rollbackError],
+              "importAccountFromMnemonicBackup rollback failed",
+            ),
+          );
+        }
+        throw registrationError;
       }
-      const contact = this._buildOwnAccountContact(key, meta);
-      await this._registerOwnAccount(contact);
-      this._emitBase("new-account", contact);
       return { id: key.id, fingerprint: key.fingerprint };
     } catch (err) {
       this._emitBase("error", err, {
@@ -790,10 +842,14 @@ export abstract class MajikKeyClient<
     try {
       const currentAccount = this.getActiveAccountKey();
       const currentContact = this.getActiveAccount();
+      const previousKey = currentAccount
+        ? await this._keys.load(currentAccount.id)
+        : null;
       const finalLabel = label?.trim() || currentContact?.meta?.label;
 
-      // 1. Import first (no mutation yet)
-      const key = await this._keys.importFromMnemonicBackup(
+      // Restore and validate without touching storage. This lets the client
+      // reject an account-ID collision before replacing or deleting anything.
+      const key = await this._keys.restoreFromMnemonicBackup(
         backupBase64,
         mnemonic,
         passphrase,
@@ -801,24 +857,70 @@ export abstract class MajikKeyClient<
         language,
         keyOptions,
       );
+      const replacingSameAccount = currentAccount?.id === key.id;
 
-      // 2. Prevent duplicate (except self-replace)
-      if (this.getOwnAccountById(key.id) && key.id !== currentAccount?.id) {
+      if (
+        this.getOwnAccountById(key.id) &&
+        !replacingSameAccount
+      ) {
+        key.lock();
         throw new MajikKeyClientError(
           "Account with the same ID already exists",
         );
       }
-
-      const contact = this._buildOwnAccountContact(key, meta);
-
-      // 3. Remove old account if different
-      if (currentAccount && currentAccount.id !== key.id) {
-        await this.removeOwnAccount(currentAccount.id);
+      if (!replacingSameAccount && (await this._keys.has(key.id))) {
+        key.lock();
+        throw new MajikKeyClientError(
+          "Account with the same ID already exists in the keystore",
+        );
       }
 
-      // 4. Register new + set active
-      await this._registerOwnAccount(contact);
-      await this.setActiveAccount(contact.id, true);
+      const contact = this._buildOwnAccountContact(key, meta);
+      if (replacingSameAccount) {
+        await this._keys.save(key);
+      } else {
+        await this._keys.saveNew(key);
+      }
+
+      let oldAccountRemoved = false;
+      try {
+        await this._registerOwnAccount(contact);
+
+        // Keep the current account intact until the restored account has been
+        // persisted and its application-specific contact has been registered.
+        if (currentAccount && !replacingSameAccount) {
+          await this.removeOwnAccount(currentAccount.id);
+          oldAccountRemoved = true;
+        }
+
+        await this.setActiveAccount(contact.id, true);
+      } catch (operationError) {
+        try {
+          if (replacingSameAccount) {
+            if (previousKey) await this._keys.save(previousKey);
+            if (currentContact) await this._registerOwnAccount(currentContact);
+          } else if (this._ownAccounts.has(key.id)) {
+            await this.removeOwnAccount(key.id);
+          } else {
+            await this._keys.delete(key.id);
+          }
+
+          if (oldAccountRemoved && currentAccount && previousKey && currentContact) {
+            await this._keys.save(previousKey);
+            await this._registerOwnAccount(currentContact);
+            await this.setActiveAccount(currentAccount.id, true);
+          }
+        } catch (rollbackError) {
+          throw new MajikKeyClientError(
+            "Account replacement failed and rollback could not restore the previous account state",
+            new AggregateError(
+              [operationError, rollbackError],
+              "replaceAccountFromMnemonicBackup rollback failed",
+            ),
+          );
+        }
+        throw operationError;
+      }
 
       this._emitBase("new-account", contact);
       return { id: key.id, fingerprint: key.fingerprint };
@@ -876,9 +978,24 @@ export abstract class MajikKeyClient<
   ): Promise<{ id: string; fingerprint: MajikKeyFingerprint }> {
     try {
       const key = await this._keys.importMJKKEY(input);
-      const contact = this._buildOwnAccountContact(key, meta);
-      await this._registerOwnAccount(contact);
-      this._emitBase("new-account", contact);
+      try {
+        const contact = this._buildOwnAccountContact(key, meta);
+        await this._registerOwnAccount(contact);
+        this._emitBase("new-account", contact);
+      } catch (registrationError) {
+        try {
+          await this._keys.delete(key.id);
+        } catch (rollbackError) {
+          throw new MajikKeyClientError(
+            "MJKKEY registration failed and the imported key could not be rolled back",
+            new AggregateError(
+              [registrationError, rollbackError],
+              "importAccountMJKKEY rollback failed",
+            ),
+          );
+        }
+        throw registrationError;
+      }
       return { id: key.id, fingerprint: key.fingerprint };
     } catch (error) {
       this._emitBase("error", error, { context: "importAccountMJKKEY" });
@@ -909,6 +1026,71 @@ export abstract class MajikKeyClient<
     keyIds: readonly KeyId[],
   ): Promise<boolean> {
     return this._keys.hasKeys(accountId, keyIds);
+  }
+
+  /**
+   * Add an exported standalone keypair to an existing account.
+   *
+   * Majik Key verifies the imported pair against the account's original
+   * mnemonic and current vault passphrase before changing its key registry.
+   * The account's previous lock state is preserved.
+   *
+   * @param accountId Account identifier.
+   * @param input Standalone keypair representation accepted by Majik Key.
+   * @param mnemonic Original account recovery phrase.
+   * @param passphrase Current account vault passphrase.
+   * @returns The key identifier added to the account.
+   */
+  async addAccountKeypair(
+    accountId: string,
+    input: MajikKeypairInput,
+    mnemonic: string,
+    passphrase: string,
+  ): Promise<KeyId> {
+    try {
+      const added = await this._keys.addKeypair(
+        accountId,
+        input,
+        mnemonic,
+        passphrase,
+      );
+      const contact = this.getOwnAccountById(accountId);
+      if (contact) this._emitBase("updated-account", contact);
+      return added;
+    } catch (error) {
+      this._emitBase("error", error, {
+        context: "addAccountKeypair",
+        accountId,
+      });
+      throw error;
+    }
+  }
+
+  /**
+   * Compose stored keypairs into a disposable MJKC v1 bundle.
+   *
+   * This generic bundle is only an ordered container of independent keypairs.
+   * It is not an RFC 10073 native composite algorithm or a cryptographic
+   * combiner. The account must be unlocked; the caller must destroy or dispose
+   * the returned object when its plaintext private material is no longer used.
+   *
+   * @param accountId Account identifier.
+   * @param keyIds Ordered component algorithm identifiers.
+   * @returns A disposable MJKC v1 bundle.
+   */
+  async composeAccountKeypair(
+    accountId: string,
+    keyIds: readonly KeyId[],
+  ): Promise<MajikCompositeKeypair> {
+    try {
+      return await this._keys.composeKeypair(accountId, keyIds);
+    } catch (error) {
+      this._emitBase("error", error, {
+        context: "composeAccountKeypair",
+        accountId,
+      });
+      throw error;
+    }
   }
 
   /**
@@ -977,14 +1159,43 @@ export abstract class MajikKeyClient<
    * @fires `removed-account` with the removed account ID.
    */
   async removeOwnAccount(id: string): Promise<boolean> {
-    if (!this._ownAccounts.has(id)) return false;
+    const contact = this._ownAccounts.get(id);
+    if (!contact) return false;
+
+    const previousActiveId = this.getActiveAccount()?.id;
+    const previousOrder = [...this._ownAccountsOrder];
+
+    try {
+      // Complete subclass cleanup and durable key deletion before mutating the
+      // base client's in-memory account registry.
+      await this._onAccountRemoved(id);
+      await this._keys.delete(id);
+    } catch (error) {
+      try {
+        await this._onAccountRegistered(contact);
+        this._ownAccounts.set(id, contact);
+        this._ownAccountsOrder = previousOrder;
+      } catch (rollbackError) {
+        throw new MajikKeyClientError(
+          `Failed to remove account "${id}" and could not restore its contact registration`,
+          new AggregateError(
+            [error, rollbackError],
+            "removeOwnAccount rollback failed",
+          ),
+        );
+      }
+      throw error;
+    }
+
     this._ownAccounts.delete(id);
-    const idx = this._ownAccountsOrder.indexOf(id);
-    if (idx > -1) this._ownAccountsOrder.splice(idx, 1);
-    await this._onAccountRemoved(id);
-    await this._keys.delete(id);
+    this._ownAccountsOrder = previousOrder.filter((accountId) => accountId !== id);
     this._scheduleOrderSave();
+
+    const nextActive = this.getActiveAccount();
     this._emitBase("removed-account", id);
+    if (previousActiveId === id) {
+      this._emitBase("active-account-change", nextActive, id);
+    }
     return true;
   }
 
@@ -1267,6 +1478,9 @@ export abstract class MajikKeyClient<
   hasSigningCapability(accountId?: string): boolean {
     const id = accountId ?? this.getActiveAccount()?.id;
     if (!id) return false;
+
+    // Preserve the long-standing default capability contract. Call
+    // hasAccountKeys() to test a custom signing profile or algorithm set.
     return this._keys.get(id)?.hasKeys([
       KeyId.ED25519,
       KeyId.ML_DSA_87,
@@ -1298,6 +1512,11 @@ export abstract class MajikKeyClient<
    */
   async resetData(): Promise<void> {
     try {
+      // Prevent a previously scheduled order save from writing stale account
+      // state after the adapters have been cleared.
+      this._cancelOrderSave();
+      if (this._autosaveOrderTask) await this._autosaveOrderTask;
+
       await this._onResetKeyData();
       await this._keys.adapter.clear();
       await this._state.clear();
@@ -1335,23 +1554,48 @@ export abstract class MajikKeyClient<
    * `_onAccountRegistered`, and automatically activates the first account.
    */
   protected async _registerOwnAccount(contact: TContact): Promise<void> {
+    const existing = this._ownAccounts.get(contact.id);
+    const previousOrder = [...this._ownAccountsOrder];
     const hasActive = !!this.getActiveAccount();
+    const isNew = !existing;
 
-    if (!this._ownAccounts.has(contact.id)) {
-      this._ownAccounts.set(contact.id, contact);
-      // Only push to the order array here if there's already an active account
-      if (hasActive) {
-        this._ownAccountsOrder.push(contact.id);
+    this._ownAccounts.set(contact.id, contact);
+    if (isNew && hasActive) this._ownAccountsOrder.push(contact.id);
+
+    try {
+      await this._onAccountRegistered(contact);
+
+      if (isNew && !hasActive) {
+        // setActiveAccount inserts the first account and emits the transition.
+        await this.setActiveAccount(contact.id, true);
       }
-      this._scheduleOrderSave();
-    }
 
-    await this._onAccountRegistered(contact);
+      if (isNew) this._scheduleOrderSave();
+    } catch (error) {
+      this._ownAccountsOrder = previousOrder;
+      if (existing) {
+        this._ownAccounts.set(contact.id, existing);
+      } else {
+        this._ownAccounts.delete(contact.id);
+      }
 
-    if (!hasActive) {
-      // setActiveAccount will now correctly handle adding it to _ownAccountsOrder
-      // and emitting the "active-account-change" event.
-      await this.setActiveAccount(contact.id, true);
+      try {
+        if (existing) {
+          await this._onAccountRegistered(existing);
+        } else {
+          // A subclass hook may have partially registered before throwing.
+          await this._onAccountRemoved(contact.id);
+        }
+      } catch (rollbackError) {
+        throw new MajikKeyClientError(
+          `Failed to register account "${contact.id}" and could not restore subclass state`,
+          new AggregateError(
+            [error, rollbackError],
+            "_registerOwnAccount rollback failed",
+          ),
+        );
+      }
+      throw error;
     }
   }
 

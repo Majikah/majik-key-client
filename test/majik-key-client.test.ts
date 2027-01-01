@@ -8,20 +8,6 @@ import {
   MajikKeyClientError,
 } from "../src/majik-key-client";
 
-// MajikKeyClient uses window.setTimeout/window.clearTimeout for account-order
-// persistence. Vitest runs in Node by default, where the timer APIs live on
-// globalThis instead of window. This aliases the real global object to prevent
-// reference errors during _scheduleOrderSave.
-const nodeGlobal = globalThis as typeof globalThis & {
-  window?: typeof globalThis;
-};
-if (!("window" in nodeGlobal)) {
-  Object.defineProperty(nodeGlobal, "window", {
-    configurable: true,
-    value: nodeGlobal,
-  });
-}
-
 // ─── Mock Concrete Client Implementation ──────────────────────────────────────
 
 interface TestContact extends MajikKeyClientContact {
@@ -214,6 +200,21 @@ describe("MajikKeyClient — abstract root client integration suite", () => {
           "Duplicate",
         ),
       ).rejects.toThrowError(MajikKeyClientError);
+
+      // Duplicate import must not replace the existing encrypted record.
+      expect((await client.keyManager.load(created.id))?.label).toBe("Original");
+    });
+
+    it("rejects duplicate account creation without replacing the existing record", async () => {
+      const mnemonic = await client.generateMnemonic(128);
+      const created = await client.createAccount(mnemonic, "same-pass", "Original");
+
+      await expect(
+        client.createAccount(mnemonic, "same-pass", "Replacement"),
+      ).rejects.toThrow();
+
+      expect((await client.keyManager.load(created.id))?.label).toBe("Original");
+      expect(client.getOwnAccountById(created.id)?.meta?.label).toBe("Original");
     });
 
     it("replaces an account from a mnemonic backup", async () => {
@@ -421,6 +422,68 @@ describe("MajikKeyClient — abstract root client integration suite", () => {
       expect(added).toContain(KeyId.ML_DSA_65);
       expect(await client.hasAccountKey(created.id, KeyId.ML_DSA_65)).toBe(true);
       expect(client.getActiveAccountKey()?.isLocked).toBe(true);
+    });
+
+    it("imports a standalone keypair after verifying mnemonic provenance and preserves lock state", async () => {
+      const mnemonic = await client.generateMnemonic(128);
+      const target = await client.createAccount(
+        mnemonic,
+        "target-pass",
+        "Standalone Import Target",
+      );
+
+      const sourceClient = new TestKeyClient({});
+      await sourceClient.hydrate();
+      const source = await sourceClient.createAccount(
+        mnemonic,
+        "source-pass",
+        "Standalone Import Source",
+        undefined,
+        "en",
+        { keys: [KeyId.ML_DSA_65] },
+      );
+      const standalone = (await sourceClient.getAccountKeypair(
+        source.id,
+        KeyId.ML_DSA_65,
+      )).toJSON();
+
+      client.lockAccount(target.id);
+      const added = await client.addAccountKeypair(
+        target.id,
+        standalone,
+        mnemonic,
+        "target-pass",
+      );
+
+      expect(added).toBe(KeyId.ML_DSA_65);
+      expect(await client.hasAccountKey(target.id, KeyId.ML_DSA_65)).toBe(true);
+      expect(client.getActiveAccountKey()?.isLocked).toBe(true);
+
+      // The detached test export contains plaintext private bytes.
+      standalone.private.fill(0);
+    });
+
+    it("composes ordered stored keypairs into a disposable MJKC bundle", async () => {
+      const mnemonic = await client.generateMnemonic(128);
+      const created = await client.createAccount(
+        mnemonic,
+        "compose-pass",
+        "Composition Account",
+      );
+
+      const bundle = await client.composeAccountKeypair(created.id, [
+        KeyId.ML_DSA_87,
+        KeyId.ED25519,
+        KeyId.ML_DSA_87,
+      ]);
+
+      expect(bundle.algorithms).toEqual([KeyId.ML_DSA_87, KeyId.ED25519]);
+      expect(bundle.purpose).toBe("signature");
+      const privateBundle = bundle.private;
+      expect(privateBundle.byteLength).toBeGreaterThan(0);
+      privateBundle.fill(0);
+      bundle.dispose();
+      expect(() => bundle.public).toThrow();
     });
 
     it("round-trips a locked MJKKEY account", async () => {
