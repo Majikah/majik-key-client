@@ -267,24 +267,36 @@ export class MajikKeyManager {
    */
   async saveNew(key: MajikKey): Promise<void> {
     await this._withWriteLock(async () => {
-      if (this._cache.has(key.id) || (await this._adapter.exists(key.id))) {
-        throw new MajikKeyManagerError(
-          `Account already exists in the keystore: ${key.id}`,
-        );
-      }
+      let writeAttempted = false;
       try {
+        if (this._cache.has(key.id) || (await this._adapter.exists(key.id))) {
+          throw new MajikKeyManagerError(
+            `Account already exists in the keystore: ${key.id}`,
+          );
+        }
+
+        writeAttempted = true;
         await this._persist(key);
         this._cache.set(key.id, key);
       } catch (error) {
-        try {
-          await this._adapter.remove(key.id);
-          this._cache.delete(key.id);
-        } catch (rollbackError) {
-          throw new MajikKeyManagerError(
-            `saveNew: failed to persist new account "${key.id}" and could not remove a partial write`,
-            new AggregateError([error, rollbackError], "saveNew persistence rollback failed"),
-          );
+        if (writeAttempted) {
+          try {
+            await this._adapter.remove(key.id);
+            this._cache.delete(key.id);
+          } catch (rollbackError) {
+            key.lock();
+            throw new MajikKeyManagerError(
+              `saveNew: failed to persist new account "${key.id}" and could not remove a partial write`,
+              new AggregateError(
+                [error, rollbackError],
+                "saveNew persistence rollback failed",
+              ),
+            );
+          }
         }
+
+        // A create-only operation transfers ownership only on success.
+        key.lock();
         throw error;
       }
     });
@@ -480,29 +492,33 @@ export class MajikKeyManager {
     mnemonic: string,
     passphrase: string,
   ): Promise<KeyId[]> {
-    const key = await this.load(id);
-    if (!key) throw new MajikKeyManagerError(`Account not found: ${id}`);
+    return this._withWriteLock(async () => {
+      const key = await this.load(id);
+      if (!key) throw new MajikKeyManagerError(`Account not found: ${id}`);
 
-    const originalJSON = key.toJSON();
-    const wasUnlocked = key.isUnlocked;
-    let added: KeyId[] | undefined;
-    try {
-      added = await key.addKeys(keyIds, mnemonic, passphrase);
-      if (added.length > 0) await this._persist(key);
-      return added;
-    } catch (error) {
-      if (added && added.length > 0) {
-        await this._restoreSnapshot(
-          id,
-          originalJSON,
-          wasUnlocked,
-          passphrase,
-          "addKeys",
-          error,
-        );
+      const originalJSON = key.toJSON();
+      const wasUnlocked = key.isUnlocked;
+      let added: KeyId[] | undefined;
+      try {
+        added = await key.addKeys(keyIds, mnemonic, passphrase);
+        if (added.length > 0) await this._persist(key);
+        return added;
+      } catch (error) {
+        if (added && added.length > 0) {
+          // Invalidate stale references before installing the restored object.
+          key.lock();
+          await this._restoreSnapshot(
+            id,
+            originalJSON,
+            wasUnlocked,
+            passphrase,
+            "addKeys",
+            error,
+          );
+        }
+        throw error;
       }
-      throw error;
-    }
+    });
   }
 
   /**
@@ -524,29 +540,32 @@ export class MajikKeyManager {
     mnemonic: string,
     passphrase: string,
   ): Promise<KeyId> {
-    const key = await this.load(id);
-    if (!key) throw new MajikKeyManagerError(`Account not found: ${id}`);
+    return this._withWriteLock(async () => {
+      const key = await this.load(id);
+      if (!key) throw new MajikKeyManagerError(`Account not found: ${id}`);
 
-    const originalJSON = key.toJSON();
-    const wasUnlocked = key.isUnlocked;
-    let addedId: KeyId | undefined;
-    try {
-      addedId = await key.addKeypair(input, mnemonic, passphrase);
-      await this._persist(key);
-      return addedId;
-    } catch (error) {
-      if (addedId) {
-        await this._restoreSnapshot(
-          id,
-          originalJSON,
-          wasUnlocked,
-          passphrase,
-          "addKeypair",
-          error,
-        );
+      const originalJSON = key.toJSON();
+      const wasUnlocked = key.isUnlocked;
+      let addedId: KeyId | undefined;
+      try {
+        addedId = await key.addKeypair(input, mnemonic, passphrase);
+        await this._persist(key);
+        return addedId;
+      } catch (error) {
+        if (addedId) {
+          key.lock();
+          await this._restoreSnapshot(
+            id,
+            originalJSON,
+            wasUnlocked,
+            passphrase,
+            "addKeypair",
+            error,
+          );
+        }
+        throw error;
       }
-      throw error;
-    }
+    });
   }
 
   /**
@@ -591,37 +610,37 @@ export class MajikKeyManager {
     currentPassphrase: string,
     newPassphrase: string,
   ): Promise<void> {
-    const key = await this.load(id);
-    if (!key) throw new MajikKeyManagerError(`Account not found: ${id}`);
+    await this._withWriteLock(async () => {
+      const key = await this.load(id);
+      if (!key) throw new MajikKeyManagerError(`Account not found: ${id}`);
 
-    const originalJSON = key.toJSON();
-    const wasUnlocked = key.isUnlocked;
-    let passphraseUpdated = false;
+      const originalJSON = key.toJSON();
+      const wasUnlocked = key.isUnlocked;
+      let passphraseUpdated = false;
 
-    try {
-      // MajikKey.updatePassphrase() requires an unlocked account. Unlock only
-      // for this operation when the caller's account was originally locked.
-      if (!wasUnlocked) await key.unlock(currentPassphrase);
-      await key.updatePassphrase(currentPassphrase, newPassphrase);
-      passphraseUpdated = true;
-      await this._persist(key);
-    } catch (error) {
-      // A failed persistence write must not leave either the cache or durable
-      // adapter using credentials that the caller did not successfully save.
-      if (passphraseUpdated) {
-        await this._restoreSnapshot(
-          id,
-          originalJSON,
-          wasUnlocked,
-          currentPassphrase,
-          "updatePassphrase",
-          error,
-        );
+      try {
+        if (!wasUnlocked) await key.unlock(currentPassphrase);
+        await key.updatePassphrase(currentPassphrase, newPassphrase);
+        passphraseUpdated = true;
+        await this._persist(key);
+      } catch (error) {
+        if (passphraseUpdated) {
+          // The original object has new credentials; invalidate old references.
+          key.lock();
+          await this._restoreSnapshot(
+            id,
+            originalJSON,
+            wasUnlocked,
+            currentPassphrase,
+            "updatePassphrase",
+            error,
+          );
+        }
+        throw error;
+      } finally {
+        if (!wasUnlocked) this._cache.get(id)?.lock();
       }
-      throw error;
-    } finally {
-      if (!wasUnlocked) this._cache.get(id)?.lock();
-    }
+    });
   }
 
   /**
@@ -643,103 +662,112 @@ export class MajikKeyManager {
     label?: string,
     language?: MnemonicLanguage,
   ): Promise<MajikKey> {
-    if (!backup?.trim())
-      throw new MajikKeyManagerError("replacePassphrase: backup is required");
-    if (!mnemonic?.trim())
-      throw new MajikKeyManagerError("replacePassphrase: mnemonic is required");
-    if (!newPassphrase?.trim())
-      throw new MajikKeyManagerError(
-        "replacePassphrase: newPassphrase is required",
-      );
-
-    // 1. Confirm the account we're replacing actually exists in the store
-    const existing = await this.load(expectedId);
-    if (!existing) {
-      throw new MajikKeyManagerError(
-        `replacePassphrase: no stored account found with id "${expectedId}"`,
-      );
-    }
-
-    // 2. Re-derive the full identity from the backup + mnemonic + NEW passphrase.
-    //    importFromMnemonicBackup verifies the mnemonic against the backup's
-    //    encrypted payload — if it doesn't match, it throws before touching storage.
-    const resolvedLabel = label ?? existing.label;
-    const resolvedLanguage = language ?? existing.mnemonicLanguage ?? "en";
-    const wasUnlocked = existing.isUnlocked;
-
-    // Mnemonic backups recreate derived keys. Re-request every additional
-    // supported stored algorithm so passphrase replacement does not silently
-    // downgrade the account's registry inventory.
-    const supportedKeys = new Set(MajikKey.supportedKeys());
-    const optionalKeys = existing.availableKeys().filter(
-      (keyId) =>
-        !(CORE_KEYS as readonly KeyId[]).includes(keyId) &&
-        supportedKeys.has(keyId) &&
-        KEY_ALGORITHMS[keyId].kind === "stored",
-    );
-
-    const freshKey = await MajikKey.importFromMnemonicBackup(
-      backup,
-      mnemonic,
-      newPassphrase,
-      resolvedLabel,
-      {
-        mnemonicLanguage: resolvedLanguage,
-        keys: optionalKeys,
-      },
-    );
-
-    // 3. Cross-check: the re-derived fingerprint must match the stored account.
-    //    This guards against a valid-but-wrong backup being used.
-    if (freshKey.fingerprint !== existing.fingerprint) {
-      freshKey.lock();
-      throw new MajikKeyManagerError(
-        `replacePassphrase: fingerprint mismatch — backup fingerprint "${freshKey.fingerprint}" does not match stored account "${existing.fingerprint}"`,
-      );
-    }
-
-    // Keep the prior lock state. The imported account is unlocked by the
-    // recovery API, but callers should not gain a longer secret exposure window.
-    if (!wasUnlocked) freshKey.lock();
-
-    // Adapter save is an upsert. If a storage adapter reports a failure after
-    // a partial write, explicitly restore the prior encrypted snapshot.
-    const originalJSON = existing.toJSON();
-    try {
-      await this._persist(freshKey);
-    } catch (error) {
-      freshKey.lock();
-      try {
-        await this._adapter.save(originalJSON);
-        this._cache.set(expectedId, existing);
-      } catch (rollbackError) {
+    return this._withWriteLock(async () => {
+      if (!backup?.trim())
+        throw new MajikKeyManagerError("replacePassphrase: backup is required");
+      if (!mnemonic?.trim())
+        throw new MajikKeyManagerError("replacePassphrase: mnemonic is required");
+      if (!newPassphrase?.trim())
         throw new MajikKeyManagerError(
-          "replacePassphrase: persistence failed and the original account snapshot could not be restored",
-          new AggregateError(
-            [error, rollbackError],
-            "replacePassphrase persistence rollback failed",
-          ),
+          "replacePassphrase: newPassphrase is required",
+        );
+
+      const existing = await this.load(expectedId);
+      if (!existing) {
+        throw new MajikKeyManagerError(
+          `replacePassphrase: no stored account found with id "${expectedId}"`,
         );
       }
-      throw error;
-    }
-    this._cache.set(freshKey.id, freshKey);
 
-    return freshKey;
+      const resolvedLabel = label ?? existing.label;
+      const resolvedLanguage = language ?? existing.mnemonicLanguage ?? "en";
+      const wasUnlocked = existing.isUnlocked;
+      const supportedKeys = new Set(MajikKey.supportedKeys());
+      const optionalKeys = existing.availableKeys().filter(
+        (keyId) =>
+          !(CORE_KEYS as readonly KeyId[]).includes(keyId) &&
+          supportedKeys.has(keyId) &&
+          KEY_ALGORITHMS[keyId].kind === "stored",
+      );
+
+      const freshKey = await MajikKey.importFromMnemonicBackup(
+        backup,
+        mnemonic,
+        newPassphrase,
+        resolvedLabel,
+        {
+          mnemonicLanguage: resolvedLanguage,
+          keys: optionalKeys,
+        },
+      );
+
+      if (freshKey.fingerprint !== existing.fingerprint) {
+        freshKey.lock();
+        throw new MajikKeyManagerError(
+          `replacePassphrase: fingerprint mismatch — backup fingerprint "${freshKey.fingerprint}" does not match stored account "${existing.fingerprint}"`,
+        );
+      }
+
+      if (!wasUnlocked) freshKey.lock();
+
+      const originalJSON = existing.toJSON();
+      try {
+        await this._persist(freshKey);
+      } catch (error) {
+        freshKey.lock();
+        try {
+          await this._adapter.save(originalJSON);
+          this._cache.set(expectedId, existing);
+        } catch (rollbackError) {
+          throw new MajikKeyManagerError(
+            "replacePassphrase: persistence failed and the original account snapshot could not be restored",
+            new AggregateError(
+              [error, rollbackError],
+              "replacePassphrase persistence rollback failed",
+            ),
+          );
+        }
+        throw error;
+      }
+
+      this._cache.set(freshKey.id, freshKey);
+      return freshKey;
+    });
   }
 
   async updateLabel(keyId: string, newLabel: string): Promise<void> {
-    // 1. Fetch the existing key
-    const key = this.get(keyId);
-    if (!key) {
-      throw new Error(`Key with ID ${keyId} not found in keystore.`);
-    }
+    await this._withWriteLock(async () => {
+      const key = this.get(keyId);
+      if (!key) {
+        throw new MajikKeyManagerError(
+          `Key with ID ${keyId} not found in keystore.`,
+        );
+      }
 
-    // 2. Update the label on the key instance itself
-    const updated = key.updateLabel(newLabel);
+      const originalJSON = key.toJSON();
+      const originalLabel = key.label;
+      key.updateLabel(newLabel);
 
-    await this._persist(updated);
-    this._cache.set(updated.id, updated);
+      try {
+        await this._persist(key);
+        this._cache.set(key.id, key);
+      } catch (error) {
+        key.updateLabel(originalLabel);
+        try {
+          await this._adapter.save(originalJSON);
+          this._cache.set(key.id, key);
+        } catch (rollbackError) {
+          throw new MajikKeyManagerError(
+            `updateLabel: failed to persist account "${key.id}" and could not restore its prior snapshot`,
+            new AggregateError(
+              [error, rollbackError],
+              "updateLabel persistence rollback failed",
+            ),
+          );
+        }
+        throw error;
+      }
+    });
   }
 
   // ── ensureUnlocked ────────────────────────────────────────────────────────
